@@ -1,0 +1,53 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv/
+
+# Environment Variables
+.env
+.env.*
+!.env.example
+
+# Secrets, Keys & Certificates
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+.secrets/
+*credentials*.json
+*secret*.json
+
+# Local Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Pytest / Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Model Weight Storage
+models_cache/*
+!models_cache/.gitkeep
+*.onnx
+*.bin
+*.pt
+*.safetensors
+
+# Logs
+*.log
+logs/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

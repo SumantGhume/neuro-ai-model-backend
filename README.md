@@ -7,6 +7,7 @@ High-performance, asynchronous AI inference microservice layer designed to handl
 ## 🏗️ Architecture Role
 
 ```
+
 Client / Dashboard ──► MERN Gateway (:5000) ──► FastAPI Microservices (:8000) ──► AI Models
                       (Auth, Rate Limit,       (High-concurrency Async,
                        Credit Metering)         ThreadPool Offload, SSE)
