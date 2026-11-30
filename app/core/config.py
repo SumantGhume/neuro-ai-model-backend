@@ -37,7 +37,7 @@ class Settings(BaseSettings):
 
     # Concurrency & Load Handling Limits
     MAX_CONCURRENT_INFERENCES: int = Field(default=16, validation_alias="MAX_CONCURRENT_INFERENCES")
-    HTTP_CLIENT_TIMEOUT: float = Field(default=60.0, validation_alias="HTTP_CLIENT_TIMEOUT")
+    HTTP_CLIENT_TIMEOUT: float = Field(default=180.0, validation_alias="HTTP_CLIENT_TIMEOUT")
     HTTP_POOL_MAX_CONNECTIONS: int = Field(default=150, validation_alias="HTTP_POOL_MAX_CONNECTIONS")
     HTTP_POOL_MAX_KEEPALIVE: int = Field(default=30, validation_alias="HTTP_POOL_MAX_KEEPALIVE")
     MAX_UPLOAD_SIZE_MB: int = Field(default=30, validation_alias="MAX_UPLOAD_SIZE_MB")
