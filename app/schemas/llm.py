@@ -15,6 +15,7 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: Optional[int] = Field(default=2048, ge=1, le=2000000)
     stream: Optional[bool] = Field(default=False, description="Server-Sent Events streaming")
     stop: Optional[Union[str, List[str]]] = None
+    bypass_guidelines: Optional[bool] = Field(default=False, description="Skip gateway prompt augmentation for raw benchmark runs")
 
 class ChatChoiceMessage(BaseModel):
     role: str = "assistant"
@@ -41,3 +42,5 @@ class ChatCompletionResponse(BaseModel):
     choices: List[ChatChoice]
     usage: UsageInfo
     execution_time_ms: Optional[float] = None
+    generation_ms: Optional[float] = None
+    tokens_per_sec: Optional[float] = None

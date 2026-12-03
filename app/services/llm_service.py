@@ -79,37 +79,44 @@ class LLMService:
     def _prepare_messages(self, req: ChatCompletionRequest) -> List[Dict[str, str]]:
         """
         Enriches system guidance without altering user intent so small local models
-        adhere accurately to technical facts, exact counts, and structured output.
+        adhere accurately to technical facts, exact counts, topic focus, and requested list format.
+        Skipped when bypass_guidelines=True for raw unassisted model benchmarking.
         """
         raw_messages = [{"role": m.role, "content": m.content} for m in req.messages]
+        if getattr(req, "bypass_guidelines", False):
+            return raw_messages
+
         last_user_msg = next((m["content"] for m in reversed(raw_messages) if m["role"] == "user"), "")
+        lower_prompt = last_user_msg.lower()
 
         directives: List[str] = [
-            "Be technically accurate, direct, and concise. Avoid filler and do not repeat points.",
-            "Do not attribute unrelated mechanisms (such as TLS encryption or auth) to features that do not provide them."
+            "Stay strictly on the asked topic, avoid generic filler or overstated claims, and never repeat ideas with rewording."
         ]
 
         count_match = _COUNT_PROMPT_RE.search(last_user_msg)
         if count_match:
             requested_count = int(count_match.group(1))
             if 1 <= requested_count <= 150:
+                wants_bullets = ("bullet" in lower_prompt) and ("numbered" not in lower_prompt)
+                marker_rule = (
+                    "Format as concise Markdown bullets (`- `) with no preamble."
+                    if wants_bullets
+                    else f"Number sequentially 1. to {requested_count} with no preamble."
+                )
                 directives.append(
-                    f"STRICT COUNT REQUIREMENT: The user requested exactly {requested_count} items. "
-                    f"Number EVERY item sequentially from 1. to {requested_count}. "
-                    f"Ensure each numbered point covers one distinct, non-repetitive idea and do not stop before {requested_count}."
+                    f"Exact count: output {requested_count} genuinely distinct points. {marker_rule}"
                 )
 
         if _JSON_PROMPT_RE.search(last_user_msg):
-            directives.append("FORMAT REQUIREMENT: Return valid, parseable JSON matching the user's request.")
+            directives.append("Return valid parseable JSON only.")
 
         guidance_block = "\n".join(directives)
 
-        # Merge into existing system message or prepend a new system message
         prepared: List[Dict[str, str]] = []
         system_merged = False
         for msg in raw_messages:
             if msg["role"] == "system" and not system_merged:
-                combined = f"{msg['content'].strip()}\n\n[Execution Guidelines]\n{guidance_block}"
+                combined = f"{msg['content'].strip()}\n\n[Guidelines]\n{guidance_block}"
                 prepared.append({"role": "system", "content": combined})
                 system_merged = True
             else:
@@ -187,6 +194,9 @@ class LLMService:
                         eval_count = max(1, len(content) // 4)
 
                     execution_time_ms = round((time.time() - start_time) * 1000, 2)
+                    eval_duration_ns = data.get("eval_duration") or 0
+                    generation_ms = round(eval_duration_ns / 1e6, 2) if eval_duration_ns > 0 else execution_time_ms
+                    tokens_per_sec = round(eval_count / (generation_ms / 1000), 2) if generation_ms > 0 else None
                     return ChatCompletionResponse(
                         model=req.model,
                         actual_model=target_model,
@@ -204,7 +214,9 @@ class LLMService:
                             completion_tokens=eval_count,
                             total_tokens=prompt_eval_count + eval_count
                         ),
-                        execution_time_ms=execution_time_ms
+                        execution_time_ms=execution_time_ms,
+                        generation_ms=generation_ms,
+                        tokens_per_sec=tokens_per_sec
                     )
                 else:
                     logger.warning(f"[LLMService] Ollama returned status {res.status_code}: {res.text[:150]}")
