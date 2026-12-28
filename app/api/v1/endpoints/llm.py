@@ -12,32 +12,41 @@ router = APIRouter()
 @router.get(
     "/models",
     status_code=status.HTTP_200_OK,
-    summary="Discover installed local LLM models behind FastAPI"
+    summary="Discover installed Ollama & configured Hugging Face Hub models behind FastAPI"
 )
 async def list_models(is_authenticated: bool = Depends(verify_internal_token)):
     """
-    Dynamically queries the underlying Ollama daemon for installed models and metadata.
+    Dynamically queries the underlying Ollama daemon and includes configured Hugging Face Hub models.
     """
+    models_data = []
     try:
         async with httpx.AsyncClient() as client:
             res = await client.get(f"{settings.OLLAMA_BASE_URL}/api/tags", timeout=3.0)
             if res.status_code == 200:
                 raw_models = res.json().get("models", [])
-                return {
-                    "object": "list",
-                    "data": [
-                        {
-                            "id": m.get("name") or m.get("model"),
+                for m in raw_models:
+                    model_id = m.get("name") or m.get("model")
+                    if model_id:
+                        models_data.append({
+                            "id": model_id,
+                            "provider": "ollama",
                             "details": m.get("details", {}),
                             "capabilities": m.get("capabilities", [])
-                        }
-                        for m in raw_models
-                        if m.get("name") or m.get("model")
-                    ]
-                }
+                        })
     except Exception as exc:
         logger.warning(f"[API/LLM] Could not probe Ollama tags: {exc}")
-    return {"object": "list", "data": []}
+
+    if settings.HF_TOKEN:
+        hf_id = settings.HF_HUB_REPO_ID or settings.DEFAULT_HF_LLM_MODEL
+        if hf_id and not any(m["id"] == hf_id for m in models_data):
+            models_data.append({
+                "id": hf_id,
+                "provider": "huggingface-hub",
+                "details": {"family": "huggingface-hub", "revision": settings.HF_HUB_REVISION},
+                "capabilities": ["completion"]
+            })
+
+    return {"object": "list", "data": models_data}
 
 @router.post(
     "/chat",
