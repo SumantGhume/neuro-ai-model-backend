@@ -31,7 +31,8 @@ class EmbeddingService:
                 if app_state.embedding_model is None:
                     app_state.embedding_model = SentenceTransformer(
                         model_name,
-                        cache_folder=str(settings.MODELS_CACHE_DIR)
+                        cache_folder=str(settings.MODELS_CACHE_DIR),
+                        token=settings.HF_TOKEN or None
                     )
                 embeddings = app_state.embedding_model.encode(
                     texts,
