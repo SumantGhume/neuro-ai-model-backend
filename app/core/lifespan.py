@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from typing import Dict, Any, Optional
 import httpx
@@ -64,8 +65,15 @@ async def lifespan(app: FastAPI):
     logger.info(f"  Environment: {settings.ENVIRONMENT} | Max Concurrency: {settings.MAX_CONCURRENT_INFERENCES}")
     logger.info("==========================================================")
 
-    # Ensure model cache directory exists
+    # Ensure model cache directory & Hugging Face Hub cache environment exist
     settings.MODELS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("HF_HOME", str(settings.MODELS_CACHE_DIR / "hf_cache"))
+    if settings.HF_TOKEN:
+        os.environ.setdefault("HF_TOKEN", settings.HF_TOKEN)
+        os.environ.setdefault("HUGGING_FACE_HUB_TOKEN", settings.HF_TOKEN)
+        app_state.model_status["hf_hub_configured"] = True
+    else:
+        app_state.model_status["hf_hub_configured"] = False
 
     # 1. Initialize persistent HTTP connection pool for Ollama / upstream models
     client = app_state.get_client()
