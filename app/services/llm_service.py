@@ -165,13 +165,102 @@ class LLMService:
         }
         return payload, effective_max_tokens
 
+    def _is_huggingface_model(self, model_name: str) -> bool:
+        """
+        Determines whether a requested model targets a Hugging Face Hub repository ID
+        (e.g. 'Qwen/Qwen2.5-7B-Instruct', 'hf:org/repo') rather than a local Ollama tag.
+        """
+        if not model_name:
+            return False
+        return model_name.startswith("hf:") or ("/" in model_name and ":" not in model_name)
+
+    def _normalize_hf_model(self, model_name: str) -> str:
+        clean = model_name[3:] if model_name.startswith("hf:") else model_name
+        return clean.strip() or settings.DEFAULT_HF_LLM_MODEL
+
+    async def _execute_hf_chat(
+        self,
+        req: ChatCompletionRequest,
+        prepared_messages: List[Dict[str, str]],
+        effective_max_tokens: int,
+        start_time: float
+    ) -> Optional[ChatCompletionResponse]:
+        if not settings.HF_TOKEN:
+            return None
+
+        client = app_state.get_client()
+        hf_model = self._normalize_hf_model(
+            req.model if self._is_huggingface_model(req.model) else (settings.HF_HUB_REPO_ID or settings.DEFAULT_HF_LLM_MODEL)
+        )
+        hf_url = f"{settings.HF_INFERENCE_BASE_URL.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {settings.HF_TOKEN}",
+            "Content-Type": "application/json"
+        }
+        payload: Dict[str, Any] = {
+            "model": hf_model,
+            "messages": prepared_messages,
+            "temperature": req.temperature if req.temperature is not None else 0.7,
+            "top_p": req.top_p if req.top_p is not None else 0.9,
+            "max_tokens": effective_max_tokens,
+            "stream": False
+        }
+        if req.stop:
+            payload["stop"] = req.stop
+
+        try:
+            res = await client.post(hf_url, headers=headers, json=payload, timeout=settings.HTTP_CLIENT_TIMEOUT)
+            if res.status_code == 200:
+                data = res.json()
+                choice = (data.get("choices") or [{}])[0]
+                content = choice.get("message", {}).get("content", "") or ""
+                finish_reason = choice.get("finish_reason") or "stop"
+                usage = data.get("usage") or {}
+                prompt_tokens = usage.get("prompt_tokens") or self._estimate_prompt_tokens(prepared_messages)
+                completion_tokens = usage.get("completion_tokens") or max(1, len(content) // 4)
+                execution_time_ms = round((time.time() - start_time) * 1000, 2)
+                tokens_per_sec = round(completion_tokens / (execution_time_ms / 1000), 2) if execution_time_ms > 0 else None
+                return ChatCompletionResponse(
+                    model=req.model,
+                    actual_model=hf_model,
+                    provider="huggingface-hub",
+                    effective_max_tokens=effective_max_tokens,
+                    choices=[
+                        ChatChoice(
+                            index=0,
+                            message=ChatChoiceMessage(role="assistant", content=content),
+                            finish_reason=finish_reason
+                        )
+                    ],
+                    usage=UsageInfo(
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=prompt_tokens + completion_tokens
+                    ),
+                    execution_time_ms=execution_time_ms,
+                    generation_ms=execution_time_ms,
+                    tokens_per_sec=tokens_per_sec
+                )
+            logger.warning(f"[LLMService] Hugging Face Router returned {res.status_code}: {res.text[:150]}")
+        except Exception as e:
+            logger.warning(f"[LLMService] Hugging Face Router request failed ({e.__class__.__name__})")
+        return None
+
     async def execute_chat(self, req: ChatCompletionRequest) -> ChatCompletionResponse:
         start_time = time.time()
         client = app_state.get_client()
 
         async with app_state.get_semaphore():
-            target_model = await self._resolve_ollama_model(req.model, client)
             prepared_messages = self._prepare_messages(req)
+            effective_max_tokens = min(max(1, req.max_tokens or 2048), 8192)
+
+            # Route explicit Hugging Face Hub repo models directly when HF_TOKEN is configured
+            if self._is_huggingface_model(req.model) and settings.HF_TOKEN:
+                hf_resp = await self._execute_hf_chat(req, prepared_messages, effective_max_tokens, start_time)
+                if hf_resp is not None:
+                    return hf_resp
+
+            target_model = await self._resolve_ollama_model(req.model, client)
             ollama_payload, effective_max_tokens = self._build_ollama_payload(
                 req, target_model, prepared_messages, stream=False
             )
@@ -221,7 +310,13 @@ class LLMService:
                 else:
                     logger.warning(f"[LLMService] Ollama returned status {res.status_code}: {res.text[:150]}")
             except Exception as e:
-                logger.info(f"[LLMService] Upstream Ollama unreachable ({e.__class__.__name__}). Using fallback simulator.")
+                logger.info(f"[LLMService] Upstream Ollama unreachable ({e.__class__.__name__}). Trying fallback/Hugging Face Hub.")
+
+            # If Ollama is unavailable and HF_TOKEN is configured, try Hugging Face Hub Router before simulation
+            if settings.HF_TOKEN:
+                hf_resp = await self._execute_hf_chat(req, prepared_messages, effective_max_tokens, start_time)
+                if hf_resp is not None:
+                    return hf_resp
 
             # Resilient Fallback Simulator
             last_message = req.messages[-1].content if req.messages else ""
@@ -261,15 +356,45 @@ class LLMService:
     async def stream_chat(self, req: ChatCompletionRequest) -> AsyncGenerator[str, None]:
         """
         Yields Server-Sent Events (SSE) token chunks for real-time frontend streaming.
+        Supports Hugging Face Hub Router SSE and local Ollama streaming.
         """
         client = app_state.get_client()
-        target_model = await self._resolve_ollama_model(req.model, client)
         prepared_messages = self._prepare_messages(req)
+        effective_max_tokens = min(max(1, req.max_tokens or 2048), 8192)
+        stream_id = f"neuro_chat_stream_{int(time.time()*1000)}"
+
+        if self._is_huggingface_model(req.model) and settings.HF_TOKEN:
+            hf_model = self._normalize_hf_model(req.model)
+            hf_url = f"{settings.HF_INFERENCE_BASE_URL.rstrip('/')}/chat/completions"
+            hf_payload = {
+                "model": hf_model,
+                "messages": prepared_messages,
+                "temperature": req.temperature if req.temperature is not None else 0.7,
+                "top_p": req.top_p if req.top_p is not None else 0.9,
+                "max_tokens": effective_max_tokens,
+                "stream": True
+            }
+            try:
+                async with client.stream(
+                    "POST",
+                    hf_url,
+                    headers={"Authorization": f"Bearer {settings.HF_TOKEN}", "Content-Type": "application/json"},
+                    json=hf_payload,
+                    timeout=settings.HTTP_CLIENT_TIMEOUT
+                ) as response:
+                    if response.status_code == 200:
+                        async for line in response.aiter_lines():
+                            if line:
+                                yield f"{line}\n\n"
+                        return
+            except Exception as e:
+                logger.info(f"[LLMService] HF streaming unavailable ({e.__class__.__name__}), checking Ollama/fallback.")
+
+        target_model = await self._resolve_ollama_model(req.model, client)
         ollama_payload, _ = self._build_ollama_payload(
             req, target_model, prepared_messages, stream=True
         )
         ollama_url = f"{settings.OLLAMA_BASE_URL}/api/chat"
-        stream_id = f"neuro_chat_stream_{int(time.time()*1000)}"
 
         try:
             async with client.stream("POST", ollama_url, json=ollama_payload, timeout=settings.HTTP_CLIENT_TIMEOUT) as response:
