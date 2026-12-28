@@ -48,6 +48,19 @@ class Settings(BaseSettings):
     DEFAULT_LLM_MODEL: str = Field(default="qwen2.5:7b", validation_alias="DEFAULT_LLM_MODEL")
     LLM_FALLBACK_SIMULATION: bool = Field(default=True, validation_alias="LLM_FALLBACK_SIMULATION")
 
+    # 1b. Hugging Face Hub (Model Storage, Private Repos & Inference Router)
+    HF_TOKEN: Optional[str] = Field(default=None, validation_alias="HF_TOKEN")
+    HF_HUB_REPO_ID: Optional[str] = Field(default=None, validation_alias="HF_HUB_REPO_ID")
+    HF_HUB_REVISION: str = Field(default="main", validation_alias="HF_HUB_REVISION")
+    HF_INFERENCE_BASE_URL: str = Field(
+        default="https://router.huggingface.co/v1",
+        validation_alias="HF_INFERENCE_BASE_URL"
+    )
+    DEFAULT_HF_LLM_MODEL: str = Field(
+        default="Qwen/Qwen2.5-7B-Instruct",
+        validation_alias="DEFAULT_HF_LLM_MODEL"
+    )
+
     # 2. Vision Models
     REMBG_MODEL: str = Field(default="isnet-general-use", validation_alias="REMBG_MODEL")
     FACE_DETECTION_CONFIDENCE: float = Field(default=0.85, validation_alias="FACE_DETECTION_CONFIDENCE")
